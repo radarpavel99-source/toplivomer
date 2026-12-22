@@ -21,6 +21,7 @@ public class MainActivity extends Activity {
     private static final int SAVE = 1, OPEN = 2, MAX = 10_000_000;
     private WebView web;
     private String pending;
+    private int mode;
     private final Bt bt = new Bt((ev, data) -> runOnUiThread(() -> {
         if (!isDestroyed()) web.evaluateJavascript("appBt(" + JSONObject.quote(ev) + "," + JSONObject.quote(data) + ")", null);
     }));
@@ -28,6 +29,7 @@ public class MainActivity extends Activity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         if (state != null) pending = state.getString("pending");
+        mode = getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
         web = new WebView(this);
         web.setBackgroundColor(getColor(R.color.bg));
         web.getSettings().setJavaScriptEnabled(true);
@@ -83,10 +85,18 @@ public class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        web.evaluateJavascript("window.appBack&&appBack()", r -> { if (!"true".equals(r)) finish(); });
+        web.evaluateJavascript("window.appBack&&appBack()", r -> { if ("true".equals(r)) return; if (TripService.on) moveTaskToBack(true); else finish(); });
     }
 
-    @Override protected void onDestroy() { bt.close(); super.onDestroy(); }
+    /** Во время поездки экран не пересоздаём, иначе прервётся связь с адаптером. */
+    @Override public void onConfigurationChanged(android.content.res.Configuration c) {
+        int was = mode;
+        mode = c.uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+        super.onConfigurationChanged(c);
+        if (was != mode && !TripService.on) recreate();
+    }
+
+    @Override protected void onDestroy() { TripService.stop(this); bt.close(); super.onDestroy(); }
 
     private void toast(String t) { web.evaluateJavascript("appToast(" + JSONObject.quote(t) + ")", null); }
 
@@ -110,6 +120,9 @@ public class MainActivity extends Activity {
             Updater.install(getApplicationContext(), file, sha256);
             return true;
         }
+        @JavascriptInterface public void tripStart(String title, String text) { runOnUiThread(() -> { TripService.start(MainActivity.this, title, text); }); }
+        @JavascriptInterface public void tripText(String text) { TripService.text(MainActivity.this, text); }
+        @JavascriptInterface public void tripStop() { TripService.stop(MainActivity.this); }
         @JavascriptInterface public String btDevices() { return bt.devices(MainActivity.this); }
         @JavascriptInterface public void btConnect(String addr) { bt.connect(addr); }
         @JavascriptInterface public void btSend(String s) { bt.send(s); }

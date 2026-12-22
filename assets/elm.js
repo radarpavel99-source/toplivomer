@@ -1,10 +1,12 @@
 // Обмен с ЭБУ через ELM327: K-line, KWP2000. Транспорт (Bluetooth) снаружи: send(text), входящее в feed(text).
 class Elm{
  constructor(send){this.tx=send;this.buf='';this.wait=null;this.log=[];this.mode=null;this.busy=Promise.resolve()}
- feed(s){this.buf+=s.replace(/\0/g,'');const i=this.buf.indexOf('>');if(i<0||!this.wait)return;const r=this.buf.slice(0,i);this.buf='';const w=this.wait;this.wait=null;clearTimeout(w.t);this.log.push('< '+r.replace(/[\r\n]+/g,' | ').trim());w.ok(r)}
+ // Журнал не растёт бесконечно: начало обмена и свежий хвост
+ note(x){this.log.push(x);if(this.log.length>1600)this.log.splice(300,600,'...')}
+ feed(s){this.buf+=s.replace(/\0/g,'');const i=this.buf.indexOf('>');if(i<0||!this.wait)return;const r=this.buf.slice(0,i);this.buf='';const w=this.wait;this.wait=null;clearTimeout(w.t);this.note('< '+r.replace(/[\r\n]+/g,' | ').trim());w.ok(r)}
  fail(e){const w=this.wait;this.wait=null;if(w){clearTimeout(w.t);w.no(Error(e))}}
  // Одна команда за раз: ELM327 обрывает работу, если писать до приглашения «>»
- cmd(c,ms=3000){const run=()=>new Promise((ok,no)=>{this.buf='';this.log.push('> '+c);this.wait={ok,no,t:setTimeout(()=>{this.log.push('< timeout');this.fail('timeout')},ms)};this.tx(c+'\r')});const p=this.busy.then(run,run);this.busy=p.catch(()=>{});return p}
+ cmd(c,ms=3000){const run=()=>new Promise((ok,no)=>{this.buf='';this.note('> '+c);this.wait={ok,no,t:setTimeout(()=>{this.note('< timeout');this.fail('timeout')},ms)};this.tx(c+'\r')});const p=this.busy.then(run,run);this.busy=p.catch(()=>{});return p}
  static lines(r){return r.replace(/BUS INIT:?\s*\.*\s*(OK)?/gi,'\n').replace(/SEARCHING\.*/gi,'\n').split(/[\r\n]+/).map(x=>x.replace(/\s/g,'').toUpperCase()).filter(x=>/^([0-9A-F]{2})+$/.test(x)).map(x=>x.match(/../g).map(h=>parseInt(h,16)))}
  // Запрос к ЭБУ: {ok:[сообщения]} | {nrc} | {none}
  async ask(hex,ms=8000){const sid=parseInt(hex.slice(0,2),16);for(let k=0;k<4;k++){const r=await this.cmd(hex,ms),l=Elm.lines(r),ok=l.filter(b=>b[0]===sid+0x40);if(ok.length)return{ok};
