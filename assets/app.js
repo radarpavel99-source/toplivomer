@@ -185,3 +185,5 @@ function load(fn){let d;try{d=fn()}catch(e){return toast(t('Цей файл не
 window.appImport=x=>load(()=>Core.clean(JSON.parse(x)));window.appImportDb=x=>load(()=>Core.fromDb(x));
 window.appToast=k=>toast(t({saved:'Файл збережено',nofiles:'На телефоні немає застосунку для вибору файлів',ioerr:'Не вдалося відкрити або записати файл'}[k]||k));
 render();sync();ucheck(false);
+// Первый запуск после обновления
+{const v=N?.version?.();if(v&&localStorage.getItem('ver')!==v){if(S.cars.length)toast(t('Оновлено до версії {0}',v));localStorage.setItem('ver',v)}}
