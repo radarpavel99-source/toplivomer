@@ -1,0 +1,6 @@
+build/
+key.jks
+/*.apk
+*.idsig
+*.db3
+key.pass
