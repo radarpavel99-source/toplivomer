@@ -22,6 +22,17 @@ public class TripService extends Service {
         if (on) c.getSystemService(NotificationManager.class).notify(7, note(c, text));
     }
 
+    /** Громкое предупреждение поверх карты или выключенного экрана. */
+    static void alert(Context c, String head, String text) {
+        NotificationManager nm = c.getSystemService(NotificationManager.class);
+        NotificationChannel ch = new NotificationChannel("alarm", head.replaceAll(":.*", ""), NotificationManager.IMPORTANCE_HIGH);
+        ch.enableVibration(true);
+        nm.createNotificationChannel(ch);
+        nm.notify(8, new Notification.Builder(c, "alarm").setSmallIcon(R.drawable.trip).setColor(0xffb5321b).setContentTitle(head).setContentText(text)
+            .setCategory(Notification.CATEGORY_ALARM).setAutoCancel(true)
+            .setContentIntent(PendingIntent.getActivity(c, 4, new Intent(c, MainActivity.class).putExtra("open", "trip"), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE)).build());
+    }
+
     static void stop(Context c) { on = false; c.stopService(new Intent(c, TripService.class)); }
 
     private static Notification note(Context c, String text) {

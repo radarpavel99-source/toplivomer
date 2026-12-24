@@ -18,9 +18,11 @@ import java.nio.charset.StandardCharsets;
 import org.json.*;
 
 public class MainActivity extends Activity {
-    private static final int SAVE = 1, OPEN = 2, MAX = 10_000_000;
+    private static final int SAVE = 1, OPEN = 2, BACKUP = 5, GALLERY = 6, CAMERA = 7, MAX = 10_000_000;
     private WebView web;
-    private String pending;
+    private String pending, shot;
+    static volatile boolean shown;
+    private final java.util.concurrent.ExecutorService disk = java.util.concurrent.Executors.newSingleThreadExecutor();
     private int mode;
     private final Bt bt = new Bt((ev, data) -> runOnUiThread(() -> {
         if (!isDestroyed()) web.evaluateJavascript("appBt(" + JSONObject.quote(ev) + "," + JSONObject.quote(data) + ")", null);
@@ -28,7 +30,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        if (state != null) pending = state.getString("pending");
+        if (state != null) { pending = state.getString("pending"); shot = state.getString("shot"); }
         mode = getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
         web = new WebView(this);
         web.setBackgroundColor(getColor(R.color.bg));
@@ -68,6 +70,15 @@ public class MainActivity extends Activity {
         web.evaluateJavascript("appRefresh()", null);
     }
 
+    @Override protected void onStart() { super.onStart(); shown = true; }
+    @Override protected void onStop() { shown = false; super.onStop(); }
+
+    private void js(String fn, String arg) {
+        runOnUiThread(() -> { if (!isDestroyed()) web.evaluateJavascript(fn + "(" + JSONObject.quote(arg) + ")", null); });
+    }
+
+    private SharedPreferences prefs() { return getSharedPreferences("app", 0); }
+
     @Override protected void onRestart() { super.onRestart(); web.evaluateJavascript("window.appRefresh&&appRefresh()", null); }
 
     private void colors(boolean dark) {
@@ -82,6 +93,7 @@ public class MainActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         out.putString("pending", pending);
+        out.putString("shot", shot);
     }
 
     @Override public void onBackPressed() {
@@ -96,7 +108,7 @@ public class MainActivity extends Activity {
         if (was != mode && !TripService.on) recreate();
     }
 
-    @Override protected void onDestroy() { TripService.stop(this); bt.close(); super.onDestroy(); }
+    @Override protected void onDestroy() { TripService.stop(this); bt.close(); disk.shutdown(); super.onDestroy(); }
 
     private void toast(String t) { web.evaluateJavascript("appToast(" + JSONObject.quote(t) + ")", null); }
 
@@ -137,6 +149,29 @@ public class MainActivity extends Activity {
                 else { s.edit().putBoolean("askedBt", true).apply(); requestPermissions(new String[]{p}, 4); }
             });
         }
+        @JavascriptInterface public void alert(String title, String text) { TripService.alert(MainActivity.this, title, text); }
+        @JavascriptInterface public void keepScreen(boolean on) {
+            runOnUiThread(() -> {
+                int f = android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+                if (!on) { getWindow().clearFlags(f); return; } // обычные цвета вернёт theme()
+                getWindow().addFlags(f);
+                getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+            });
+        }
+        @JavascriptInterface public void widget(String data) { Widget.save(MainActivity.this, data); }
+        @JavascriptInterface public void link(String addr, String title, String text) { prefs().edit().putString("link", addr).putString("linkTitle", title).putString("linkText", text).apply(); }
+        @JavascriptInterface public String backupName() { return prefs().getString("backup", "").isEmpty() ? "" : prefs().getString("backupName", "?"); }
+        @JavascriptInterface public void backupPick(String name) {
+            runOnUiThread(() -> pick(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json").putExtra(Intent.EXTRA_TITLE, name), BACKUP));
+        }
+        @JavascriptInterface public void backupOff() { prefs().edit().remove("backup").remove("backupName").apply(); }
+        @JavascriptInterface public void backup(String data) {
+            String u = prefs().getString("backup", "");
+            if (!u.isEmpty()) disk.execute(() -> js("appBackup", Files.write(getApplicationContext(), Uri.parse(u), data) ? "ok" : "err"));
+        }
+        @JavascriptInterface public String photo(String name) { return Files.photo(MainActivity.this, name); }
+        @JavascriptInterface public void photoDel(String name) { Files.delete(MainActivity.this, name); }
+        @JavascriptInterface public void photoPick(boolean camera) { runOnUiThread(() -> takePhoto(camera)); }
         @JavascriptInterface public void theme(boolean dark) { runOnUiThread(() -> colors(dark)); }
         @JavascriptInterface public void remind(String list, String channel) { Reminders.save(MainActivity.this, list, channel); }
         @JavascriptInterface public boolean canNotify() { return getSystemService(NotificationManager.class).areNotificationsEnabled(); }
@@ -152,6 +187,29 @@ public class MainActivity extends Activity {
                 } else startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
             });
         }
+    }
+
+    private void takePhoto(boolean camera) {
+        // Камера пишет в запись галереи, созданную приложением; до Android 10 для этого нужно лишнее разрешение.
+        if (camera && Build.VERSION.SDK_INT >= 29) {
+            Uri u = null;
+            try {
+                android.content.ContentValues v = new android.content.ContentValues();
+                v.put("mime_type", "image/jpeg");
+                v.put("_display_name", "toplivomer-" + System.currentTimeMillis() + ".jpg");
+                u = getContentResolver().insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+                shot = String.valueOf(u);
+                startActivityForResult(new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE).putExtra(android.provider.MediaStore.EXTRA_OUTPUT, u)
+                    .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION), CAMERA);
+                return;
+            } catch (RuntimeException e) { dropShot(); }
+        }
+        pick(new Intent(Intent.ACTION_GET_CONTENT).setType("image/*"), GALLERY);
+    }
+
+    private void dropShot() {
+        try { if (shot != null && shot.startsWith("content:")) getContentResolver().delete(Uri.parse(shot), null, null); } catch (RuntimeException ignored) { }
+        shot = null;
     }
 
     private void pick(Intent i, int code) {
@@ -188,10 +246,21 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onActivityResult(int code, int result, Intent data) {
+        if (code == CAMERA) {
+            if (result != RESULT_OK || shot == null) { dropShot(); return; }
+            Uri u = Uri.parse(shot);
+            disk.execute(() -> { String n = Files.addPhoto(getApplicationContext(), u); runOnUiThread(this::dropShot); js("appPhoto", n); });
+            return;
+        }
         if (result != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
         try {
-            if (code == SAVE && pending != null) {
+            if (code == GALLERY) disk.execute(() -> js("appPhoto", Files.addPhoto(getApplicationContext(), uri)));
+            else if (code == BACKUP) {
+                getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                prefs().edit().putString("backup", uri.toString()).putString("backupName", Files.name(this, uri)).commit();
+                js("appBackup", "picked");
+            } else if (code == SAVE && pending != null) {
                 try (OutputStream o = getContentResolver().openOutputStream(uri, "wt")) {
                     o.write(pending.getBytes(StandardCharsets.UTF_8));
                 }
